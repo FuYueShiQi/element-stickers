@@ -1,0 +1,105 @@
+name: Update stickers
+
+# 当你往 source-images/  folder 加图、改图、删图时自动运行。
+# 也可在 Actions 页面手动点 Run workflow 触发。
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'source-images/**'
+  workflow_dispatch:
+
+# 允许 workflow 把生成结果提交回仓库（Pages 会随之重建）。
+permissions:
+  contents: write
+
+# 同一时间只跑一个，避免并发提交冲突。
+concurrency:
+  group: stickers-update
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pillow aiohttp yarl
+
+      - name: Write Matrix config from secret
+        env:
+          MATRIX_TOKEN: ${{ secrets.MATRIX_TOKEN }}
+          HOMESERVER: ${{ secrets.HOMESERVER }}
+        run: |
+          python - <<'PY'
+          import json, os
+          hs = os.environ.get("HOMESERVER") or "https://matrixel.weetar.com"
+          token = os.environ["MATRIX_TOKEN"]
+          with open("matrix-config.json", "w", encoding="utf-8") as f:
+              json.dump({"homeserver": hs, "access_token": token}, f)
+          print("Matrix config written (token hidden)")
+          PY
+
+      - name: Pack source images into sticker packs
+        env:
+          MATRIX_TOKEN: ${{ secrets.MATRIX_TOKEN }}
+        run: |
+          set -e
+          # 若无源图则跳过
+          if [ -z "$(ls -A source-images 2>/dev/null)" ]; then
+            echo "No source images, skipping pack."
+            exit 0
+          fi
+
+          # 增量打包：把已生成的 pack 元数据拷回源目录，
+          # 这样旧图会复用之前的上传（用 sha256 匹配），只上传新图。
+          if [ -f packs/my_stickers.json ]; then
+            cp packs/my_stickers.json source-images/pack.json
+          fi
+
+          cd tools
+          python -m sticker.pack \
+            --config ../matrix-config.json \
+            --title "My Stickers" \
+            --id my_stickers \
+            --add-to-index ../packs/ \
+            ../source-images
+          cd ..
+
+          # 确保 index.json  homeserver_url 正确（若缺失则补上）
+          python - <<'PY'
+          import json
+          p = "packs/index.json"
+          d = json.load(open(p, encoding="utf-8"))
+          d.setdefault("homeserver_url", "https://matrixel.weetar.com")
+          if "my_stickers.json" not in d.get("packs", []):
+              d.setdefault("packs", []).append("my_stickers.json")
+          json.dump(d, open(p, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+          print("index.json:", d)
+          PY
+
+      - name: Clean up temp config
+        if: always()
+        run: rm -f matrix-config.json
+
+      - name: Commit generated sticker data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add packs/
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "chore: auto-update sticker packs [skip ci]"
+            git push
+            echo "Sticker data pushed. Pages will rebuild."
+          fi
