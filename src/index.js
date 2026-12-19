@@ -197,6 +197,7 @@ class App extends Component {
 	}
 
 	observeImageIntersections(intersections) {
+		return // load all stickers immediately, no lazy loading
 		for (const entry of intersections) {
 			const img = entry.target.children.item(0)
 			if (entry.isIntersecting) {
@@ -210,6 +211,7 @@ class App extends Component {
 	}
 
 	observeSectionIntersections(intersections) {
+		return // nav removed: no section highlighting needed
 		const navWidth = this.navRef.getBoundingClientRect().width
 		let minX = 0, maxX = navWidth
 		let minXElem = null
@@ -245,6 +247,13 @@ class App extends Component {
 		if (this.packListRef === null) {
 			return
 		}
+		for (const img of this.packListRef.getElementsByTagName("img")) {
+			const src = img.getAttribute("data-src")
+			if (src) {
+				img.setAttribute("src", src)
+				img.classList.add("visible")
+			}
+		}
 		for (const elem of this.packListRef.getElementsByClassName("sticker")) {
 			this.imageObserver.observe(elem)
 		}
@@ -272,10 +281,6 @@ class App extends Component {
 
 	render() {
 		const theme = `theme-${this.state.theme}`
-		const filterActive = !!this.state.filtering.searchTerm
-		const packs = filterActive
-			? this.state.filtering.packs
-			: [this.state.frequentlyUsed, ...this.state.packs]
 
 		if (this.state.loading) {
 			return html`
@@ -296,38 +301,11 @@ class App extends Component {
 			`
 		}
 
-		const onClickOverride = this.state.viewingGifs
-			? (evt, packID) => {
-				evt.preventDefault()
-				this.setState({viewingGifs: false}, () => {
-					scrollToSection(null, packID)
-				})
-			} : null
-		const switchToGiphy = () => this.setState({viewingGifs: true, filtering: defaultState.filtering})
-
 		return html`
 			<main class="has-content ${theme}">
-				<nav onWheel=${this.navScroll} ref=${elem => this.navRef = elem}>
-					${giphyIsEnabled() && html`
-						<${NavBarItem} pack=${{id: "giphy", title: "GIPHY"}} iconOverride="giphy" onClickOverride=${switchToGiphy} extraClass=${this.state.viewingGifs ? "visible" : ""}/>
-					`}
-					<${NavBarItem} pack=${this.state.frequentlyUsed} iconOverride="recent" onClickOverride=${onClickOverride}/>
-					${this.state.packs.map(pack => html`<${NavBarItem} id=${pack.id} pack=${pack} onClickOverride=${onClickOverride}/>`)}
-					<${NavBarItem} pack=${{id: "settings", title: "Settings"}} iconOverride="settings" onClickOverride=${onClickOverride}/>
-				</nav>
-
-				${this.state.viewingGifs ? html`
-					<${GiphySearchTab}/>
-				` : html`
-					<${SearchBox} onInput=${this.searchStickers} value=${this.state.filtering.searchTerm ?? ""}/>
-					<div class="pack-list ${isMobileSafari ? "ios-safari-hack" : ""}" ref=${(elem) => (this.packListRef = elem)}>
-						${filterActive && packs.length === 0
-							? html`<div class="search-empty"><h1>No stickers match your search</h1></div>`
-							: null}
-						${packs.map((pack) => html`<${Pack} id=${pack.id} pack=${pack} send=${this.sendSticker}/>`)}
-						<${Settings} app=${this}/>
-					</div>
-				`}
+				<div class="pack-list" ref=${(elem) => (this.packListRef = elem)}>
+					${this.state.packs.map((pack) => html`<${Pack} id=${pack.id} pack=${pack} send=${this.sendSticker}/>`)}
+				</div>
 			</main>`
 	}
 }
@@ -382,7 +360,6 @@ const NavBarItem = ({pack, iconOverride = null, onClickOverride = null, extraCla
 
 const Pack = ({pack, send}) => html`
 	<section class="stickerpack" id="pack-${pack.id}" data-pack-id=${pack.id}>
-		<h1>${pack.title}</h1>
 		<div class="sticker-list">
 			${pack.stickers.map(sticker => html`
 				<${Sticker} key=${sticker.id} content=${sticker} send=${send}/>
