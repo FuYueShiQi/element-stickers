@@ -1,0 +1,6 @@
+{
+  "homeserver_url": "https://matrixel.weetar.com",
+  "packs": [
+    "my_stickers.json"
+  ]
+}
