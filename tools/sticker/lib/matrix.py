@@ -24,6 +24,24 @@ homeserver_url: Optional[str] = None
 
 upload_url: Optional[URL] = None
 
+# 全局复用一个 HTTP 会话：连接和 TLS 握手只做一次，后续上传直接复用。
+_session: Optional[ClientSession] = None
+
+
+def _get_session() -> ClientSession:
+    global _session
+    if _session is None or _session.closed:
+        _session = ClientSession()
+    return _session
+
+
+async def close_session() -> None:
+    """收尾时关闭共享会话。"""
+    global _session
+    if _session is not None and not _session.closed:
+        await _session.close()
+        _session = None
+
 if TYPE_CHECKING:
     from typing import TypedDict
 
@@ -86,5 +104,6 @@ async def whoami(url: URL, access_token: str) -> str:
 async def upload(data: bytes, mimetype: str, filename: str) -> str:
     url = upload_url.with_query({"filename": filename})
     headers = {"Content-Type": mimetype, "Authorization": f"Bearer {access_token}"}
-    async with ClientSession() as sess, sess.post(url, data=data, headers=headers) as resp:
+    sess = _get_session()
+    async with sess.post(url, data=data, headers=headers) as resp:
         return (await resp.json())["content_uri"]
