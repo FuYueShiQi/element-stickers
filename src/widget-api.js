@@ -1,69 +1,99 @@
-// maunium-stickerpicker - A fast and simple Matrix sticker picker widget.
-// Copyright (C) 2020 Tulir Asokan
-//
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
-//
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
-//
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// maunium-stickerpicker - widget/Element 通信封装
+// 扩展 MSC4039 upload_file：widget 借用 Element 登录态上传图片，全程不需要 Matrix token。
 let widgetId = null
+let approvedCapabilities = null
+const pending = new Map() // requestId -> {resolve, reject}
+let requestSeq = 0
+
+const ACTION = {
+	Capabilities: "capabilities",
+	UploadFile: "org.matrix.msc4039.upload_file",
+	DownloadFile: "org.matrix.msc4039.download_file",
+}
+
+function post(action, data) {
+	const requestId = `widget-${Date.now()}-${++requestSeq}`
+	return new Promise((resolve, reject) => {
+		pending.set(requestId, {resolve, reject})
+		window.parent.postMessage({
+			api: "fromWidget",
+			action,
+			requestId,
+			widgetId,
+			data,
+		}, "*")
+	})
+}
+
+function replyTo(request, response, origin) {
+	window.parent.postMessage({ ...request, response }, origin)
+}
 
 window.onmessage = event => {
-	if (!window.parent || !event.data) {
-		return
-	}
-
+	if (!window.parent || !event.data) return
 	const request = event.data
-	if (!request.requestId || !request.widgetId || !request.action || request.api !== "toWidget") {
-		return
-	}
+	if (!request.requestId || !request.action || request.api !== "toWidget") return
 
 	if (widgetId) {
-		if (widgetId !== request.widgetId) {
-			return
-		}
-	} else {
+		if (request.widgetId && widgetId !== request.widgetId) return
+	} else if (request.widgetId) {
 		widgetId = request.widgetId
 	}
 
-	let response
+	// 我们主动请求的响应
+	if (pending.has(request.requestId)) {
+		const p = pending.get(request.requestId)
+		pending.delete(request.requestId)
+		const response = request.response || {}
+		if (response.error) p.reject(new Error(response.error.message || "widget error"))
+		else p.resolve(response)
+		return
+	}
 
+	let response
 	if (request.action === "visibility") {
 		response = {}
 	} else if (request.action === "capabilities") {
-		response = { capabilities: ["m.sticker"] }
+		response = { capabilities: ["m.sticker", ACTION.UploadFile, ACTION.DownloadFile] }
+		requestCapabilities()
 	} else {
 		response = { error: { message: "Action not supported" } }
 	}
+	replyTo(request, response, event.origin)
+}
 
-	window.parent.postMessage({ ...request, response }, event.origin)
+function requestCapabilities() {
+	post(ACTION.Capabilities, {
+		capabilities: ["m.sticker", ACTION.UploadFile, ACTION.DownloadFile],
+	}).then(res => {
+		if (Array.isArray(res.approvedCapabilities)) approvedCapabilities = res.approvedCapabilities
+	}).catch(() => {})
+}
+
+export function hasUploadCapability() {
+	if (!approvedCapabilities) return true // 未确定时乐观尝试
+	return approvedCapabilities.includes(ACTION.UploadFile)
+}
+
+// 借用 Element 登录态上传 Blob/File，返回 mxc:// 地址
+export async function uploadFile(blob) {
+	const res = await post(ACTION.UploadFile, { file: blob })
+	if (!res.content_uri) throw new Error("上传返回无 content_uri")
+	return res.content_uri
 }
 
 export function sendSticker(content) {
 	const data = {
 		content: { ...content },
-		// `name` is for Element Web (and also the spec)
-		// Element Android uses content -> body as the name
 		name: content.body,
 	}
-	// Custom field that stores the ID even for non-telegram stickers
 	delete data.content.id
-
-	// This is for Element iOS
 	const widgetData = {
 		...data,
 		description: content.body,
 		file: content.filename ?? `${content.id}.png`,
 	}
 	delete widgetData.content.filename
-	// Element iOS explodes if there are extra fields present
 	delete widgetData.content["net.maunium.telegram.sticker"]
 
 	window.parent.postMessage({
