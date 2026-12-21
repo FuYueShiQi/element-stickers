@@ -69,25 +69,30 @@ class App extends Component {
 				this.stickersByID = new Map(pack.stickers.map(s => [s.id, s]))
 				this.setState({packs: [pack], loading: false, error: null})
 			} catch (e) {
-				this.setState({loading: false, error: String(e)})
+				// Worker 暂时不可达时退回静态贴纸包，至少面板不会空白
+				this.loadStaticPacks()
 			}
 		} else {
-			fetch(INDEX, {cache: "no-cache"}).then(async indexRes => {
-				if (indexRes.status >= 400) {
-					this.setState({loading: false, error: indexRes.status !== 404 ? indexRes.statusText : null})
-					return
-				}
-				const indexData = await indexRes.json()
-				const loaded = []
-				for (const packFile of indexData.packs) {
-					const packRes = await fetch(`${PACKS_BASE_URL}/${packFile}`, {cache: "no-cache"})
-					const packData = await packRes.json()
-					for (const sticker of packData.stickers) this.stickersByID.set(sticker.id, sticker)
-					loaded.push(packData)
-				}
-				this.setState({packs: loaded, loading: false, error: null})
-			}, error => this.setState({loading: false, error: String(error)}))
+			this.loadStaticPacks()
 		}
+	}
+
+	loadStaticPacks() {
+		fetch(INDEX, {cache: "no-cache"}).then(async indexRes => {
+			if (indexRes.status >= 400) {
+				this.setState({loading: false, error: indexRes.status !== 404 ? indexRes.statusText : null})
+				return
+			}
+			const indexData = await indexRes.json()
+			const loaded = []
+			for (const packFile of indexData.packs) {
+				const packRes = await fetch(`${PACKS_BASE_URL}/${packFile}`, {cache: "no-cache"})
+				const packData = await packRes.json()
+				for (const sticker of packData.stickers) this.stickersByID.set(sticker.id, sticker)
+				loaded.push(packData)
+			}
+			this.setState({packs: loaded, loading: false, error: null})
+		}, error => this.setState({loading: false, error: String(error)}))
 	}
 
 	reloadPacks() {
