@@ -32,6 +32,10 @@ except ImportError:
 from .lib import matrix, util
 
 
+# 同时上传的图片数。太高容易触发 homeserver 限流，6 是稳妥的折中。
+UPLOAD_CONCURRENCY = 6
+
+
 def convert_name(name: str) -> str:
     name_translate = {
         ord(" "): ord("_"),
@@ -52,15 +56,14 @@ async def upload_sticker(file: str, directory: str, old_stickers: Dict[str, matr
         mime = magic.from_file(path, mime=True)
     else:
         mime, _ = mimetypes.guess_type(file)
-    if not mime.startswith("image/"):
+    if not mime or not mime.startswith("image/"):
         return None
 
-    print(f"Processing {file}", end="", flush=True)
     try:
         with open(path, "rb") as image_file:
             image_data = image_file.read()
     except Exception as e:
-        print(f"... failed to read file: {e}")
+        print(f"Processing {file} ... failed to read file: {e}", flush=True)
         return None
     name = os.path.splitext(file)[0]
 
@@ -70,21 +73,18 @@ async def upload_sticker(file: str, directory: str, old_stickers: Dict[str, matr
         name = name_split[1]
 
     sticker_id = f"sha256:{sha256(image_data).hexdigest()}"
-    print(".", end="", flush=True)
     if sticker_id in old_stickers:
         sticker = {
             **old_stickers[sticker_id],
             "body": name,
         }
-        print(f".. using existing upload")
+        print(f"Processing {file} ... using existing upload", flush=True)
     else:
         image_data, width, height = util.convert_image(image_data)
-        print(".", end="", flush=True)
         mxc = await matrix.upload(image_data, "image/png", file)
-        print(".", end="", flush=True)
         sticker = util.make_sticker(mxc, width, height, len(image_data), name)
         sticker["id"] = sticker_id
-        print(" uploaded", flush=True)
+        print(f"Processing {file} ... uploaded", flush=True)
     return sticker
 
 
@@ -108,11 +108,22 @@ async def main(args: argparse.Namespace) -> None:
         old_stickers = {sticker["id"]: sticker for sticker in pack["stickers"]}
         pack["stickers"] = []
 
+    # 并发上传：用信号量限制同时进行的数量，避免 homeserver 限流。
+    # gather 保持结果顺序与输入一致，所以贴纸顺序仍然稳定。
+    files = [f for f in sorted(os.listdir(args.path))]
+    sem = asyncio.Semaphore(UPLOAD_CONCURRENCY)
+
+    async def upload_one(file: str) -> Optional[matrix.StickerInfo]:
+        async with sem:
+            return await upload_sticker(file, args.path, old_stickers=old_stickers)
+
+    results = await asyncio.gather(*(upload_one(f) for f in files))
+    await matrix.close_session()
+
     stickers_data: Dict[str, bytes] = {}
-    for file in sorted(os.listdir(args.path)):
-        sticker = await upload_sticker(file, args.path, old_stickers=old_stickers)
+    for file, sticker in zip(files, results):
         if sticker:
-            stickers_data[sticker["url"]]  = Path(args.path, file).read_bytes()
+            stickers_data[sticker["url"]] = Path(args.path, file).read_bytes()
             pack["stickers"].append(sticker)
 
     with util.open_utf8(meta_path, "w") as pack_file:
